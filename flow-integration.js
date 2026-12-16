@@ -1040,15 +1040,68 @@ window.SubscriptionFlowConfig = {
             personalDetails: false,
             personalRole: false,
             addressActions: false,
+            invoiceIdentity: false,
         },
     };
 
 
 
     // ===========================================
+    // INVOICE IDENTITY (STK-672)
+    // ===========================================
+    // The "Your details" step asks for a country of residence and an optional
+    // "ABN or equivalent"; an ABN reveals the entity name and address printed
+    // on the tax invoice. These rules apply only when the Webflow form has a
+    // #country field, so the older form keeps working until it is replaced.
+    // customer-service applies the same checks; they are repeated here because
+    // a 400 from personal-details makes _fetchWithRetry start a new session.
+    const InvoiceIdentity = {
+        ABN_WEIGHTS: [10, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19],
+
+        isAustralia(country) {
+            const value = (country || '').trim().toLowerCase();
+            return value === 'australia' || value === 'au';
+        },
+
+        /** ATO check: 11 digits (spaces allowed), first digit less 1, weighted sum divisible by 89. */
+        isValidAbn(value) {
+            const digits = (value || '').replace(/\s+/g, '');
+            if (!/^\d{11}$/.test(digits)) return false;
+            const sum = digits.split('').reduce((total, digit, index) =>
+                total + (index === 0 ? Number(digit) - 1 : Number(digit)) * this.ABN_WEIGHTS[index], 0);
+            return sum % 89 === 0;
+        },
+
+        hasCountryField() {
+            return !!document.getElementById('country');
+        },
+    };
+
+    // ===========================================
     // UI HELPERS
     // ===========================================
     const UI = {
+        /** STK-672: show the entity name and address only once an ABN is entered, and require them then. */
+        syncInvoiceIdentityFields() {
+            if (!InvoiceIdentity.hasCountryField()) return;
+            const abnInput = document.getElementById('abn');
+            const wrapper = document.getElementById('invoiceIdentityFields');
+            if (!abnInput || !wrapper) return;
+            const show = abnInput.value.trim() !== '';
+            wrapper.style.display = show ? 'block' : 'none';
+            ['entityName', 'address'].forEach(id => {
+                const input = document.getElementById(id);
+                if (input) input.required = show;
+            });
+        },
+        setInvoiceIdentityToggle() {
+            if (AppState.formsBound.invoiceIdentity) return;
+            const abnInput = document.getElementById('abn');
+            if (!abnInput || !InvoiceIdentity.hasCountryField()) return;
+            abnInput.addEventListener('input', () => UI.syncInvoiceIdentityFields());
+            UI.syncInvoiceIdentityFields();
+            AppState.formsBound.invoiceIdentity = true;
+        },
         updateUIRoleItems(roleItems) {
             let itemUI = $('.sb-signup-form-dropdown-item').eq(0).clone();
             $('.sb-signup-form-dropdown-inner').empty();
@@ -1252,6 +1305,7 @@ window.SubscriptionFlowConfig = {
             if (step >= 2) {
                 ensureSignupFormHandlers();
                 UI.setAddressActionCheck();
+                UI.setInvoiceIdentityToggle();
                 setTimeout(() => {
                     applyReferralContextToFormData();
                 }, 0);
@@ -1465,12 +1519,13 @@ window.SubscriptionFlowConfig = {
                 if (nameInput) nameInput.value = data.fullName || fullName || '';
             }
 
-            ['address', 'phoneNumber', 'abn', 'businessInfo', 'invoiceAddress', 'discountCode'].forEach(id => {
+            ['address', 'phoneNumber', 'abn', 'country', 'entityName', 'businessInfo', 'invoiceAddress', 'discountCode'].forEach(id => {
                 const input = document.getElementById(id);
                 if (input && data[id]) {
                     input.value = data[id];
                 }
             });
+            UI.syncInvoiceIdentityFields();
         },
 
         updateConfirmationPage() {
@@ -1490,6 +1545,8 @@ window.SubscriptionFlowConfig = {
             setText('confirmPhoneNumber', user?.phoneNumber || data?.phoneNumber || '-');
             setText('confirmBusinessInfo', data.businessInfo || '-');
             setText('confirmInvoiceAddress', data.invoiceAddress || '-');
+            setText('confirmCountry', data.country || '-');
+            setText('confirmEntityName', data.entityName || '-');
             setText('confirmDiscountCode', data.discountCode || '-');
         },
 
@@ -1997,6 +2054,11 @@ window.SubscriptionFlowConfig = {
         const businessInfo = document.getElementById('businessInfo').value.trim();
         const invoiceAddress = document.getElementById('invoiceAddress').value.trim();
         const discountCode = document.getElementById('discountCode').value.trim();
+        // STK-672 form only: country of residence, and an entity name with an ABN.
+        const hasCountryField = InvoiceIdentity.hasCountryField();
+        const country = hasCountryField ? document.getElementById('country').value.trim() : '';
+        const entityNameInput = document.getElementById('entityName');
+        const entityName = abn && entityNameInput ? entityNameInput.value.trim() : '';
         const agreedToTerms = document.getElementById('agreedToTerms').checked;
         const agreedToPrivacyPolicy = document.getElementById('agreedToPrivacyPolicy').checked;
         if (!agreedToTerms || !agreedToPrivacyPolicy) {
@@ -2005,11 +2067,18 @@ window.SubscriptionFlowConfig = {
         } else {
             UI.hideError('step2Error');
         }
-        if (!fullName || !address) {
+        const missingRequired = hasCountryField
+            ? !fullName || !country || (!!abn && (!entityName || !address))
+            : !fullName || !address;
+        if (missingRequired) {
             UI.showError('step2Error', 'Please fill in required fields');
             return;
         } else {
             UI.hideError('step2Error');
+        }
+        if (hasCountryField && abn && InvoiceIdentity.isAustralia(country) && !InvoiceIdentity.isValidAbn(abn)) {
+            UI.showError('step2Error', 'Enter a valid ABN: 11 digits, as shown on the Australian Business Register.');
+            return;
         }
 
         const submitBtn = e.target.querySelector('.btn-continue');
@@ -2024,6 +2093,7 @@ window.SubscriptionFlowConfig = {
                 address,
                 phoneNumber,
                 abn,
+                ...(hasCountryField ? { country, entityName } : {}),
             });
 
             await API.updatePaymentDetails({
@@ -2043,6 +2113,8 @@ window.SubscriptionFlowConfig = {
                 address,
                 phoneNumber,
                 abn,
+                country,
+                entityName,
                 businessInfo,
                 invoiceAddress: invoiceAddress,
                 discountCode
