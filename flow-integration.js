@@ -1372,6 +1372,7 @@ window.SubscriptionFlowConfig = {
                 ? 'This email address is already associated with a Statekraft account. Log in instead?'
                 : 'This account is already registered. Please go to the sign in page to log in.';
             devLog('showAlreadyRegisteredModal', { signInUrl });
+            this.leaveWizardForNotice();
             this.showRedirectToSignInModal(signInUrl, {
                 message,
                 hint: 'Registration is for new accounts only. Use the app to sign in or manage your subscription.',
@@ -1383,10 +1384,22 @@ window.SubscriptionFlowConfig = {
         // the paid wizard is the wrong place for them.
         showSeatHolderModal(signInUrl) {
             devLog('showSeatHolderModal', { signInUrl });
+            this.leaveWizardForNotice();
             this.showRedirectToSignInModal(signInUrl, {
                 message: 'Your Statekraft access is provided by your team.',
                 hint: 'There is nothing to pay for here. Sign in to the app to get started.',
             });
+        },
+
+        // BUG-47: a visitor shown either notice above already has an account and is
+        // not signing up. While the wizard counted as "in progress", closing the tab
+        // asked the BFF to clean up the registration, which deletes the account.
+        // Step 0 stops the page-leave handlers; dropping the stored token stops a
+        // later visit to this page from sending the same call with it.
+        leaveWizardForNotice() {
+            AppState.currentStep = 0;
+            AppState.signupNoticeShown = true;
+            Storage.removeItem(Storage.keys.tokens);
         },
 
         // Shared singleton modal for both cases above. Same element id and classes
@@ -2569,6 +2582,10 @@ window.SubscriptionFlowConfig = {
                     devLog('ℹ️ Role item fetch issue:', e?.message || e);
                 }
             }
+
+            // BUG-47: the call above shows the seat-holder or already-registered
+            // notice itself and returns nothing. Do not resume the wizard behind it.
+            if (AppState.signupNoticeShown) return;
 
             // If session is still valid, resume from step 2
             if (AppState.tokens && AppState.user) {
