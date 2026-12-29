@@ -83,6 +83,29 @@ function getUrlParams() {
 
 let urlParams = getUrlParams();
 
+// STK-1982: after a Google sign-in the BFF returns here with a single-use
+// code in `handoff`, not the session token. Take it out of the address as
+// the first thing this script does, before any request, script load or
+// timer, and keep it in memory for getResponseFromMobile to redeem.
+function takeHandoffCode() {
+    try {
+        const code = urlParams.get('handoff');
+        if (!code) return null;
+        urlParams.delete('handoff');
+        const remaining = urlParams.toString();
+        window.history.replaceState(
+            null,
+            '',
+            window.location.pathname + (remaining ? `?${remaining}` : '') + window.location.hash
+        );
+        return code;
+    } catch (e) {
+        return null;
+    }
+}
+
+let pendingHandoffCode = takeHandoffCode();
+
 function isDevOnlyReferralEnabled() {
     try {
         const env = (urlParams.get('env') || '').toLowerCase();
@@ -2345,21 +2368,12 @@ window.SubscriptionFlowConfig = {
         let token = urlParams.get('token');
         const from = urlParams.get('from');
 
-        // STK-1982: after a Google sign-in the BFF returns here with a
-        // single-use code, not the session token. The code is taken out of the
-        // address before it is used, so it is not left in the address bar or
-        // in history; anything that recorded the address as the page loaded
-        // holds a code that no longer works. `token` is still read above for
-        // app versions that open this page with one.
-        const handoff = urlParams.get('handoff');
+        // STK-1982: the single-use code was taken out of the address when
+        // this script started (takeHandoffCode). Redeem it once. `token` is
+        // still read above for app versions that open this page with one.
+        const handoff = pendingHandoffCode;
         if (handoff) {
-            urlParams.delete('handoff');
-            const remaining = urlParams.toString();
-            window.history.replaceState(
-                null,
-                '',
-                window.location.pathname + (remaining ? `?${remaining}` : '') + window.location.hash
-            );
+            pendingHandoffCode = null;
             token = await API.exchangeHandoffCode(handoff);
             return { token, from };
         }
