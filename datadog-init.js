@@ -13,6 +13,27 @@
     n = o.getElementsByTagName(u)[0]; n.parentNode.insertBefore(d, n);
 })(window, document, 'script', 'https://www.datadoghq-browser-agent.com/ap2/v6/datadog-rum.js', 'DD_RUM');
 
+// STK-1982: never record a sign-in code or session token. The subscribe page
+// can be opened with `handoff` (single-use code) or `token` in its address;
+// both are replaced before an event leaves the browser.
+function scrubAddress(address) {
+    if (typeof address !== 'string' || address.indexOf('?') === -1) return address;
+    return address.replace(/([?&])(handoff|token)=[^&#]*/gi, '$1$2=REDACTED');
+}
+function scrubEvent(event) {
+    try {
+        if (event.view) {
+            if (event.view.url) event.view.url = scrubAddress(event.view.url);
+            if (event.view.referrer) event.view.referrer = scrubAddress(event.view.referrer);
+        }
+        if (event.resource && event.resource.url) event.resource.url = scrubAddress(event.resource.url);
+        if (event.error && event.error.resource && event.error.resource.url) {
+            event.error.resource.url = scrubAddress(event.error.resource.url);
+        }
+    } catch (e) { /* never block an event on the scrub */ }
+    return true;
+}
+
 window.DD_RUM.onReady(function () {
     var host = '';
     var search = '';
@@ -47,6 +68,7 @@ window.DD_RUM.onReady(function () {
         trackUserInteractions: true,
         trackResources: true,
         trackLongTasks: true,
+        beforeSend: scrubEvent,
     });
 
     window.DD_RUM.startSessionReplayRecording();
