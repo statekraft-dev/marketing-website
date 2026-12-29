@@ -36,6 +36,7 @@ function scrubEvent(event) {
             // so a stack or message can carry it.
             if (event.error.stack) event.error.stack = scrubAddress(event.error.stack);
             if (event.error.message) event.error.message = scrubAddress(event.error.message);
+            if (event.error.handling_stack) event.error.handling_stack = scrubAddress(event.error.handling_stack);
             if (event.error.resource && event.error.resource.url) {
                 event.error.resource.url = scrubAddress(event.error.resource.url);
             }
