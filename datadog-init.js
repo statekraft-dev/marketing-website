@@ -15,10 +15,14 @@
 
 // STK-1982: never record a sign-in code or session token. The subscribe page
 // can be opened with `handoff` (single-use code) or `token` in its address;
-// both are replaced before an event leaves the browser.
-function scrubAddress(address) {
-    if (typeof address !== 'string' || address.indexOf('?') === -1) return address;
-    return address.replace(/([?&])(handoff|token)=[^&#]*/gi, '$1$2=REDACTED');
+// both are replaced before an event leaves the browser. The second pattern
+// covers a page address carried percent-encoded inside another request, as
+// analytics hits do.
+function scrubAddress(text) {
+    if (typeof text !== 'string' || text.length === 0) return text;
+    return text
+        .replace(/([?&])(handoff|token)=[^&#\s]*/gi, '$1$2=REDACTED')
+        .replace(/(%3F|%26)(handoff|token)%3D[^%&#\s]*/gi, '$1$2%3DREDACTED');
 }
 function scrubEvent(event) {
     try {
@@ -27,11 +31,38 @@ function scrubEvent(event) {
             if (event.view.referrer) event.view.referrer = scrubAddress(event.view.referrer);
         }
         if (event.resource && event.resource.url) event.resource.url = scrubAddress(event.resource.url);
-        if (event.error && event.error.resource && event.error.resource.url) {
-            event.error.resource.url = scrubAddress(event.error.resource.url);
+        if (event.error) {
+            // A script written into the page is reported under the page address,
+            // so a stack or message can carry it.
+            if (event.error.stack) event.error.stack = scrubAddress(event.error.stack);
+            if (event.error.message) event.error.message = scrubAddress(event.error.message);
+            if (event.error.resource && event.error.resource.url) {
+                event.error.resource.url = scrubAddress(event.error.resource.url);
+            }
+        }
+        if (event.long_task && event.long_task.scripts) {
+            for (var i = 0; i < event.long_task.scripts.length; i++) {
+                var script = event.long_task.scripts[i];
+                if (!script) continue;
+                if (script.source_url) script.source_url = scrubAddress(script.source_url);
+                if (script.invoker) script.invoker = scrubAddress(script.invoker);
+            }
         }
     } catch (e) { /* never block an event on the scrub */ }
     return true;
+}
+
+// Session Replay stores the page address with each snapshot and does not pass
+// through beforeSend. Start it only once the address holds no code or token;
+// if that has not happened after 20 seconds, this page is not recorded.
+function startReplayWhenAddressIsClean(triesLeft) {
+    try {
+        if (!/[?&](handoff|token)=/i.test(window.location.search || '')) {
+            window.DD_RUM.startSessionReplayRecording();
+            return;
+        }
+        if (triesLeft > 0) setTimeout(function () { startReplayWhenAddressIsClean(triesLeft - 1); }, 500);
+    } catch (e) { /* no recording is the safe result */ }
 }
 
 window.DD_RUM.onReady(function () {
@@ -68,8 +99,9 @@ window.DD_RUM.onReady(function () {
         trackUserInteractions: true,
         trackResources: true,
         trackLongTasks: true,
+        startSessionReplayRecordingManually: true,
         beforeSend: scrubEvent,
     });
 
-    window.DD_RUM.startSessionReplayRecording();
+    startReplayWhenAddressIsClean(40);
 });
