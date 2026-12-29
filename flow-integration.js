@@ -83,6 +83,29 @@ function getUrlParams() {
 
 let urlParams = getUrlParams();
 
+// STK-1982: after a Google sign-in the BFF returns here with a single-use
+// code in `handoff`, not the session token. Take it out of the address as
+// the first thing this script does, before any request, script load or
+// timer, and keep it in memory for getResponseFromMobile to redeem.
+function takeHandoffCode() {
+    try {
+        const code = urlParams.get('handoff');
+        if (!code) return null;
+        urlParams.delete('handoff');
+        const remaining = urlParams.toString();
+        window.history.replaceState(
+            null,
+            '',
+            window.location.pathname + (remaining ? `?${remaining}` : '') + window.location.hash
+        );
+        return code;
+    } catch (e) {
+        return null;
+    }
+}
+
+let pendingHandoffCode = takeHandoffCode();
+
 function isDevOnlyReferralEnabled() {
     try {
         const env = (urlParams.get('env') || '').toLowerCase();
@@ -920,6 +943,27 @@ window.SubscriptionFlowConfig = {
                 },
                 accessToken
             );
+        },
+        // STK-1982: the BFF sends a single-use code (`handoff`) in this page's
+        // address in place of the session token. Exchange it for the token,
+        // which comes back in the response body. Returns null if the code is
+        // unknown, already used or older than 60 seconds.
+        async exchangeHandoffCode(code) {
+            try {
+                const response = await fetch(`${CONFIG.api.baseUrl}/auth/handoff/exchange`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ code }),
+                });
+                if (!response.ok) return null;
+                const data = await response.json();
+                return (data && typeof data.token === 'string' && data.token) || null;
+            } catch (error) {
+                console.error('Error exchanging sign-in code:', error?.message || error);
+                return null;
+            }
         },
         async getTokenOktaFromMobile(token) {
             //  /auth/okta-token  
@@ -1866,7 +1910,7 @@ window.SubscriptionFlowConfig = {
                 AppState.widget = new global.OktaSignIn(widgetConfig);
 
                 try {
-                    const { token, from } = getResponseFromMobile();
+                    const { token, from } = await getResponseFromMobile();
 
                     // Only attempt silent web auth when there is an Okta session.
                     // For mobile deep-links we always go through the mobile token path.
@@ -2320,9 +2364,19 @@ window.SubscriptionFlowConfig = {
             }
         }
     }
-    function getResponseFromMobile() {
+    async function getResponseFromMobile() {
         let token = urlParams.get('token');
         const from = urlParams.get('from');
+
+        // STK-1982: the single-use code was taken out of the address when
+        // this script started (takeHandoffCode). Redeem it once. `token` is
+        // still read above for app versions that open this page with one.
+        const handoff = pendingHandoffCode;
+        if (handoff) {
+            pendingHandoffCode = null;
+            token = await API.exchangeHandoffCode(handoff);
+            return { token, from };
+        }
 
         if (!token) {
             const fullSearch = window.location.search;
