@@ -16,6 +16,7 @@ This repository contains two JavaScript bundles designed to be embedded in a Web
 | `integration.js` | Page router, GSAP/ScrollTrigger animations, Swiper carousels, Lenis smooth scroll, and per-page custom element registration. Also bootstraps the subscription flow on relevant routes. |
 | `flow-integration.js` | Full subscription flow bundle — environment config, Okta Sign-In Widget setup, multi-step form logic, Stripe/Airwallex payment handling, API service layer, and UI state management. |
 | `datadog-init.js` | Datadog RUM async loader and init — goes in Webflow's **Head Code** (not site-wide custom code). Auto-detects environment from hostname and attributes sessions to the Okta sub via `DD_RUM.setUser` once auth resolves in `flow-integration.js`. |
+| `address-clean-init.js` | Takes one-time values (`handoff`, and `otp` with `state`) out of the page address before any tag can read it, and keeps them for `flow-integration.js`. Goes inline in Webflow's **Head Code**, as the first thing in it, above the Datadog block. A change here needs a paste into Webflow and a publish. |
 
 ## Pages and Routes
 

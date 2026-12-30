@@ -83,12 +83,31 @@ function getUrlParams() {
 
 let urlParams = getUrlParams();
 
+// BUG-83: address-clean-init.js, inline in the page head, may already have
+// taken `handoff`, `otp` and `state` out of the address, before the tags in
+// the head could read them. It leaves them on window.__skTakenFromAddress.
+// Read that once and remove it. When the head block is not there, the two
+// functions below take the values from the address, as before.
+function takeValuesFoundInHead() {
+    try {
+        const taken = window.__skTakenFromAddress;
+        if (!taken) return {};
+        delete window.__skTakenFromAddress;
+        return taken;
+    } catch (e) {
+        return {};
+    }
+}
+
+const takenInHead = takeValuesFoundInHead();
+
 // STK-1982: after a Google sign-in the BFF returns here with a single-use
 // code in `handoff`, not the session token. Take it out of the address as
 // the first thing this script does, before any request, script load or
 // timer, and keep it in memory for getResponseFromMobile to redeem.
 function takeHandoffCode() {
     try {
+        if (takenInHead.handoff) return takenInHead.handoff;
         const code = urlParams.get('handoff');
         if (!code) return null;
         urlParams.delete('handoff');
@@ -133,6 +152,15 @@ function maskWidgetForReplay() {
 // Okta sign-in return on /callback, which reads the address itself.
 function takeEmailVerification() {
     try {
+        if (takenInHead.otp && takenInHead.state) {
+            // Replay may already be running, as on any other visit; the
+            // container is still empty, and the widget's text arrives
+            // after the mask.
+            if (!maskWidgetForReplay()) {
+                document.documentElement.setAttribute('data-dd-privacy', 'mask');
+            }
+            return { otp: takenInHead.otp, state: takenInHead.state };
+        }
         const otp = urlParams.get('otp');
         const state = urlParams.get('state');
         if (!otp || !state) return null;
