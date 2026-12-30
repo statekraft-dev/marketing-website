@@ -106,6 +106,21 @@ function takeHandoffCode() {
 
 let pendingHandoffCode = takeHandoffCode();
 
+// BUG-83: keep the Okta widget out of Datadog Session Replay. Replay masks
+// typed input only, and the widget prints the customer's email address and,
+// on an email verification link, the one-time code as text on the page.
+// Returns false when the container is not in the page yet.
+function maskWidgetForReplay() {
+    try {
+        const container = document.getElementById('okta-signin-widget-container');
+        if (!container) return false;
+        container.setAttribute('data-dd-privacy', 'mask');
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
 // BUG-83: an email verification link opens this page with `otp` and `state`
 // in its address. Take both out as soon as this script starts, as is done
 // for `handoff` above, so that tags which send the page address stop
@@ -117,6 +132,12 @@ function takeEmailVerification() {
         const otp = urlParams.get('otp');
         const state = urlParams.get('state');
         if (!otp || !state) return null;
+        // Replay starts once the address is clean, so the mask has to be in
+        // place first. If the widget container is not there yet, mask the
+        // whole page for this visit.
+        if (!maskWidgetForReplay()) {
+            document.documentElement.setAttribute('data-dd-privacy', 'mask');
+        }
         urlParams.delete('otp');
         urlParams.delete('state');
         const remaining = urlParams.toString();
@@ -132,6 +153,11 @@ function takeEmailVerification() {
 }
 
 let pendingEmailVerification = takeEmailVerification();
+
+// On every visit, not only verification links.
+if (!maskWidgetForReplay()) {
+    document.addEventListener('DOMContentLoaded', maskWidgetForReplay);
+}
 
 function isDevOnlyReferralEnabled() {
     try {
