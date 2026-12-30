@@ -13,16 +13,26 @@
     n = o.getElementsByTagName(u)[0]; n.parentNode.insertBefore(d, n);
 })(window, document, 'script', 'https://www.datadoghq-browser-agent.com/ap2/v6/datadog-rum.js', 'DD_RUM');
 
-// STK-1982: never record a sign-in code or session token. The subscribe page
-// can be opened with `handoff` (single-use code) or `token` in its address;
-// both are replaced before an event leaves the browser. The second pattern
-// covers a page address carried percent-encoded inside another request, as
-// analytics hits do.
+// STK-1982, BUG-81: never record a sign-in code, a session token or a one-time
+// code. The sign-up pages can be opened with any of the parameters below in
+// their address:
+//   handoff            single-use sign-in code from the BFF
+//   token              session token (older links)
+//   session_token      subscription session (older payment return links)
+//   otp, state         Okta email verification link
+//   code, interaction_code, state   Okta sign-in return on /callback
+// Each value is replaced before an event leaves the browser, in the query
+// string and in the hash. The second pattern covers a page address carried
+// percent-encoded inside another request, as analytics hits do.
+var SECRET_PARAMS = 'handoff|token|session_token|otp|state|code|interaction_code';
+var SECRET_IN_ADDRESS = new RegExp('([?&#])(' + SECRET_PARAMS + ')=[^&#\\s]*', 'gi');
+var SECRET_IN_ENCODED_ADDRESS = new RegExp('(%3F|%26|%23)(' + SECRET_PARAMS + ')%3D[^%&#\\s]*', 'gi');
+var SECRET_PRESENT = new RegExp('[?&#](' + SECRET_PARAMS + ')=', 'i');
 function scrubAddress(text) {
     if (typeof text !== 'string' || text.length === 0) return text;
     return text
-        .replace(/([?&])(handoff|token)=[^&#\s]*/gi, '$1$2=REDACTED')
-        .replace(/(%3F|%26)(handoff|token)%3D[^%&#\s]*/gi, '$1$2%3DREDACTED');
+        .replace(SECRET_IN_ADDRESS, '$1$2=REDACTED')
+        .replace(SECRET_IN_ENCODED_ADDRESS, '$1$2%3DREDACTED');
 }
 function scrubEvent(event) {
     try {
@@ -54,11 +64,13 @@ function scrubEvent(event) {
 }
 
 // Session Replay stores the page address with each snapshot and does not pass
-// through beforeSend. Start it only once the address holds no code or token;
-// if that has not happened after 20 seconds, this page is not recorded.
+// through beforeSend. Start it only once the address holds none of the
+// parameters above; if that has not happened after 20 seconds, this page is
+// not recorded. A page opened from an email verification link keeps `otp` in
+// its address, so that page is never recorded.
 function startReplayWhenAddressIsClean(triesLeft) {
     try {
-        if (!/[?&](handoff|token)=/i.test(window.location.search || '')) {
+        if (!SECRET_PRESENT.test((window.location.search || '') + (window.location.hash || ''))) {
             window.DD_RUM.startSessionReplayRecording();
             return;
         }
