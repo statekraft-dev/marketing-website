@@ -106,6 +106,63 @@ function takeHandoffCode() {
 
 let pendingHandoffCode = takeHandoffCode();
 
+// BUG-83: keep the Okta widget out of Datadog Session Replay. Replay masks
+// typed input only, and the widget prints the customer's email address and,
+// on an email verification link, the one-time code as text on the page.
+// RUM also names each click after the text clicked, in every session, so a
+// customer who double-clicks the code to copy it would send it as a click
+// name; clicks inside the widget are sent under one fixed name instead.
+// Returns false when the container is not in the page yet.
+function maskWidgetForReplay() {
+    try {
+        const container = document.getElementById('okta-signin-widget-container');
+        if (!container) return false;
+        container.setAttribute('data-dd-privacy', 'mask');
+        container.setAttribute('data-dd-action-name', 'Sign-in widget');
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+// BUG-83: an email verification link opens this page with `otp` and `state`
+// in its address. Take both out as soon as this script starts, as is done
+// for `handoff` above, so that tags which send the page address stop
+// carrying them, and keep them in memory for initialize() to hand to the
+// Okta widget. Only the pair is taken: `state` on its own belongs to the
+// Okta sign-in return on /callback, which reads the address itself.
+function takeEmailVerification() {
+    try {
+        const otp = urlParams.get('otp');
+        const state = urlParams.get('state');
+        if (!otp || !state) return null;
+        // Replay starts once the address is clean, so the mask has to be in
+        // place first. If the widget container is not there yet, mask the
+        // whole page for this visit.
+        if (!maskWidgetForReplay()) {
+            document.documentElement.setAttribute('data-dd-privacy', 'mask');
+        }
+        urlParams.delete('otp');
+        urlParams.delete('state');
+        const remaining = urlParams.toString();
+        window.history.replaceState(
+            null,
+            '',
+            window.location.pathname + (remaining ? `?${remaining}` : '') + window.location.hash
+        );
+        return { otp, state };
+    } catch (e) {
+        return null;
+    }
+}
+
+let pendingEmailVerification = takeEmailVerification();
+
+// On every visit, not only verification links.
+if (!maskWidgetForReplay()) {
+    document.addEventListener('DOMContentLoaded', maskWidgetForReplay);
+}
+
 function isDevOnlyReferralEnabled() {
     try {
         const env = (urlParams.get('env') || '').toLowerCase();
@@ -2555,16 +2612,17 @@ window.SubscriptionFlowConfig = {
         }
 
         // Check for email verification callback (from magic link)
-        const otp = urlParams.get('otp');
-        const state = urlParams.get('state');
+        // Both values left the address when this script started
+        // (takeEmailVerification).
         const cycle = urlParams.get('cycle');
         if (cycle == 'annual') {
             CONFIG.plan.billingCycle = cycle;
         }
-        if (otp && state) {
+        if (pendingEmailVerification) {
             devLog('📧 Email verification callback detected');
-            sessionStorage.setItem('email_verify_otp', otp);
-            sessionStorage.setItem('email_verify_state', state);
+            sessionStorage.setItem('email_verify_otp', pendingEmailVerification.otp);
+            sessionStorage.setItem('email_verify_state', pendingEmailVerification.state);
+            pendingEmailVerification = null;
         }
 
         // Note: Callback page routing removed - now handled by integration.js
