@@ -106,6 +106,33 @@ function takeHandoffCode() {
 
 let pendingHandoffCode = takeHandoffCode();
 
+// BUG-83: an email verification link opens this page with `otp` and `state`
+// in its address. Take both out as soon as this script starts, as is done
+// for `handoff` above, so that tags which send the page address stop
+// carrying them, and keep them in memory for initialize() to hand to the
+// Okta widget. Only the pair is taken: `state` on its own belongs to the
+// Okta sign-in return on /callback, which reads the address itself.
+function takeEmailVerification() {
+    try {
+        const otp = urlParams.get('otp');
+        const state = urlParams.get('state');
+        if (!otp || !state) return null;
+        urlParams.delete('otp');
+        urlParams.delete('state');
+        const remaining = urlParams.toString();
+        window.history.replaceState(
+            null,
+            '',
+            window.location.pathname + (remaining ? `?${remaining}` : '') + window.location.hash
+        );
+        return { otp, state };
+    } catch (e) {
+        return null;
+    }
+}
+
+let pendingEmailVerification = takeEmailVerification();
+
 function isDevOnlyReferralEnabled() {
     try {
         const env = (urlParams.get('env') || '').toLowerCase();
@@ -2555,16 +2582,17 @@ window.SubscriptionFlowConfig = {
         }
 
         // Check for email verification callback (from magic link)
-        const otp = urlParams.get('otp');
-        const state = urlParams.get('state');
+        // Both values left the address when this script started
+        // (takeEmailVerification).
         const cycle = urlParams.get('cycle');
         if (cycle == 'annual') {
             CONFIG.plan.billingCycle = cycle;
         }
-        if (otp && state) {
+        if (pendingEmailVerification) {
             devLog('📧 Email verification callback detected');
-            sessionStorage.setItem('email_verify_otp', otp);
-            sessionStorage.setItem('email_verify_state', state);
+            sessionStorage.setItem('email_verify_otp', pendingEmailVerification.otp);
+            sessionStorage.setItem('email_verify_state', pendingEmailVerification.state);
+            pendingEmailVerification = null;
         }
 
         // Note: Callback page routing removed - now handled by integration.js
