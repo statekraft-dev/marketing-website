@@ -109,12 +109,16 @@ let pendingHandoffCode = takeHandoffCode();
 // BUG-83: keep the Okta widget out of Datadog Session Replay. Replay masks
 // typed input only, and the widget prints the customer's email address and,
 // on an email verification link, the one-time code as text on the page.
+// RUM also names each click after the text clicked, in every session, so a
+// customer who double-clicks the code to copy it would send it as a click
+// name; clicks inside the widget are sent under one fixed name instead.
 // Returns false when the container is not in the page yet.
 function maskWidgetForReplay() {
     try {
         const container = document.getElementById('okta-signin-widget-container');
         if (!container) return false;
         container.setAttribute('data-dd-privacy', 'mask');
+        container.setAttribute('data-dd-action-name', 'Sign-in widget');
         return true;
     } catch (e) {
         return false;
